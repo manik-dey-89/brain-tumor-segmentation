@@ -103,7 +103,9 @@ model:
 
   # Encoder settings
   in_channels: 1
-  base_filters: 64                 # filters in first encoder block (use 16 on Render free tier)
+  # base_filters: 64 locally / 16 on Render free tier (512 MB RAM limit)
+  # On Render set env var BASE_FILTERS=16 or override via config — 64 OOMs the free container
+  base_filters: 16                 # 16 for Render free tier; change to 64 locally for full model
   depth: 4
   bilinear: false
 
