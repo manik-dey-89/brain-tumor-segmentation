@@ -213,6 +213,118 @@ async def predict(
     return _json_safe(result)
 
 
+# POST /explain
+
+def _array_to_b64_png(arr: np.ndarray) -> str:
+    """Convert a float32 [0,1] 2D array to a base64-encoded PNG string."""
+    import base64
+    import io
+    from PIL import Image as PILImage
+
+    uint8 = (arr * 255).clip(0, 255).astype(np.uint8)
+    img = PILImage.fromarray(uint8, mode='L')
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    return base64.b64encode(buf.getvalue()).decode('utf-8')
+
+
+@router.post(
+    "/explain",
+    summary="Grad-CAM XAI explanation for MRI segmentation",
+    tags=["Inference"],
+    response_model=dict,
+)
+async def explain(
+    file: UploadFile = File(..., description="MRI brain scan image (PNG/JPG/TIFF/NIfTI)"),
+    study_meta: Optional[str] = Form(
+        default=None,
+        description="Optional StudyMeta as JSON string (patient/study metadata)",
+    ),
+    settings: Settings = Depends(_settings),
+) -> dict[str, Any]:
+    """
+    Upload an MRI image and receive full prediction results plus Grad-CAM
+    explainability heatmaps showing which regions the model focused on.
+
+    Returns all /predict fields plus an `xai` object containing:
+    - grad_cam: base64-encoded PNG heatmap
+    - guided_grad_cam: base64-encoded PNG heatmap
+    - explanation_method: "Grad-CAM"
+
+    ⚠️ **Not a medical diagnosis. Research tool only.**
+    """
+    if not is_engine_ready():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Model not loaded. The server started but engine initialisation failed. Check logs.",
+        )
+    engine = get_engine()
+    history = get_history_service()
+
+    parsed_study_meta: Optional[dict] = None
+    if study_meta is not None:
+        try:
+            sm_raw = json.loads(study_meta)
+            sm = StudyMeta(**sm_raw)
+            parsed_study_meta = sm.model_dump(mode="json")
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid study_meta JSON: {str(exc)}",
+            )
+
+    model_meta = get_engine_meta()
+
+    content = await validate_upload(
+        file,
+        allowed_extensions=settings.allowed_extensions_set,
+        max_bytes=settings.max_upload_bytes,
+    )
+    suffix = Path(file.filename or "upload.png").suffix.lower()
+
+    async with TempFileContext(content, suffix, settings.temp_dir) as tmp_path:
+        image_array = _decode_upload(content, suffix)
+
+        try:
+            result = run_prediction_pipeline(
+                engine       = engine,
+                image_array  = image_array,
+                gt_mask_array= None,
+                filename     = file.filename or "upload",
+                study_meta   = parsed_study_meta,
+                model_meta   = model_meta if model_meta else None,
+            )
+        except Exception as exc:
+            logger.error("Prediction failed: %s", exc, exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Inference error: {str(exc)}",
+            )
+
+        try:
+            xai_data = engine.explain(image_array)
+        except Exception as exc:
+            logger.error("XAI explain failed: %s", exc, exc_info=True)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"XAI error: {str(exc)}",
+            )
+
+    history.add(result)
+    logger.info(
+        "Explain complete: %s | tumor=%.2f%% | confidence=%.3f",
+        result["filename"], result["tumor_percentage"], result["confidence"],
+    )
+
+    response = _json_safe(result)
+    response["xai"] = {
+        "grad_cam": _array_to_b64_png(xai_data["grad_cam"]),
+        "guided_grad_cam": _array_to_b64_png(xai_data["guided_grad_cam"]),
+        "explanation_method": "Grad-CAM",
+    }
+    return response
+
+
 # POST /segment
 
 @router.post(

@@ -34,6 +34,12 @@ import torch
 import torch.nn as nn
 import yaml
 
+try:
+    from xai.gradcam import GradCAM as _GradCAM
+    _XAI_AVAILABLE = True
+except ImportError:
+    _XAI_AVAILABLE = False
+
 logger = logging.getLogger(__name__)
 
 
@@ -157,6 +163,7 @@ class SegmentationEngine:
         image: np.ndarray,
         gt_mask: Optional[np.ndarray] = None,
         filename: str = "input",
+        explain: bool = False,
     ) -> dict[str, Any]:
         """
         Run inference on a raw NumPy image array.
@@ -166,10 +173,11 @@ class SegmentationEngine:
         image    : raw MRI array (H, W) or (H, W, C) or (C, H, W)
         gt_mask  : optional ground-truth binary mask (H, W)
         filename : identifier used in result metadata
+        explain  : if True, also run Grad-CAM XAI and merge results
 
         Returns
         -------
-        dict with all inference results
+        dict with all inference results (plus xai keys when explain=True)
         """
         t0 = time.perf_counter()
 
@@ -210,7 +218,7 @@ class SegmentationEngine:
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-        return self._build_result_dict(
+        result = self._build_result_dict(
             filename       = filename,
             proc_image     = proc_image,
             prob_map       = prob_map,
@@ -221,6 +229,12 @@ class SegmentationEngine:
             confidence     = confidence,
             elapsed_ms     = elapsed_ms,
         )
+
+        if explain:
+            xai_result = self.explain(image)
+            result.update(xai_result)
+
+        return result
 
     # ------------------------------------------------------------------
     # Prediction strategies
@@ -424,3 +438,48 @@ class SegmentationEngine:
                 logger.error("Failed to process %s: %s", p, exc)
                 results.append({"filename": str(p), "error": str(exc)})
         return results
+
+    # ------------------------------------------------------------------
+    # Explainability (Grad-CAM)
+    # ------------------------------------------------------------------
+
+    def explain(self, image_array: np.ndarray) -> dict[str, Any]:
+        """
+        Run Grad-CAM on the given image array.
+
+        Parameters
+        ----------
+        image_array : np.ndarray  (H, W) or (H, W, 1)
+
+        Returns
+        -------
+        dict with keys:
+            grad_cam          : np.ndarray (256, 256) float32
+            guided_grad_cam   : np.ndarray (256, 256) float32
+            overlay_on_mri    : np.ndarray (256, 256, 3) uint8
+        """
+        if not _XAI_AVAILABLE:
+            try:
+                from xai.gradcam import GradCAM
+            except ImportError as exc:
+                raise ImportError(
+                    'xai package not found. Ensure xai/gradcam.py exists in the project root.'
+                ) from exc
+        else:
+            from xai.gradcam import GradCAM
+
+        # Preprocess to tensor
+        proc_image = self.preprocessor.process_image(image_array)   # (C, H, W)
+        tensor = torch.from_numpy(proc_image).unsqueeze(0).to(self.device)  # (1, C, H, W)
+
+        cam_obj = GradCAM(self.model)
+        grad_cam, guided_grad_cam = cam_obj.generate(tensor, guided=True)
+
+        # Build overlay on the original (pre-preprocessed) image for display
+        overlay = cam_obj.overlay_on_image(image_array, grad_cam)
+
+        return {
+            'grad_cam': grad_cam,
+            'guided_grad_cam': guided_grad_cam if guided_grad_cam is not None else np.zeros_like(grad_cam),
+            'overlay_on_mri': overlay,
+        }

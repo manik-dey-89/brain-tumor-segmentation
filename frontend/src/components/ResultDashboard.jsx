@@ -616,6 +616,30 @@ export default function ResultDashboard({ result, onNewAnalysis, pdfBlob, pdfErr
       </SectionCard>
 
       {/* ══════════════════════════════════════════════════════════════════
+          EXPLAINABILITY (XAI) — Grad-CAM
+          ══════════════════════════════════════════════════════════════════ */}
+      {result.xai && (
+        <SectionCard title="Explainability (XAI)" icon={Brain} iconTint="text-indigo-400">
+          <div className="grid grid-cols-2 gap-4">
+            <ImageTile
+              src={`data:image/png;base64,${result.xai.grad_cam}`}
+              label="Grad-CAM"
+              download="gradcam.png"
+            />
+            <ImageTile
+              src={`data:image/png;base64,${result.xai.guided_grad_cam}`}
+              label="Guided Grad-CAM"
+              download="guided_gradcam.png"
+            />
+          </div>
+          <p className="text-xs text-slate-400 mt-4 leading-relaxed">
+            Grad-CAM highlights which regions of the MRI the model focused on when making this
+            prediction. Brighter regions = higher model attention.
+          </p>
+        </SectionCard>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════
           QUANTITATIVE METRICS
           ══════════════════════════════════════════════════════════════════ */}
       <MetricsPanel

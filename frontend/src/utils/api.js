@@ -144,3 +144,22 @@ export const getHistory = (limit = 20, offset = 0) =>
 export const getHistoryRecord = (id) => api.get(`/history/${id}`)
 
 export const clearHistory = () => api.delete('/history')
+
+/**
+ * Upload MRI image and receive full prediction plus Grad-CAM XAI heatmaps.
+ * @param {File} imageFile
+ * @param {object|null} studyMeta – optional study/patient metadata object (StudyMeta)
+ * @returns {Promise<object>} parsed JSON response with xai field
+ */
+export const explainPrediction = (imageFile, studyMeta = null) => {
+  const form = new FormData()
+  form.append('file', imageFile)
+  if (studyMeta) {
+    form.append('study_meta', JSON.stringify(studyMeta))
+  }
+
+  return api.post('/explain', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 480_000,   // 8 min — same as predict
+  })
+}
